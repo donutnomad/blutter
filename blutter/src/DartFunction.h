@@ -61,7 +61,15 @@ public:
 	uint64_t MonomorphicAddress() const { return morphic_addr; }
 	bool HasMorphicCode() const { return morphic_addr != ep_addr; }
 
-	virtual int64_t Size() const { return size > 0 ? size - (ep_addr - payload_addr) : 0; }
+	virtual int64_t Size() const {
+		if (size <= 0 || ep_addr < payload_addr)
+			return 0;
+		const uint64_t skipped = ep_addr - payload_addr;
+		if (skipped >= static_cast<uint64_t>(size))
+			return 0;
+		return static_cast<int64_t>(
+			static_cast<uint64_t>(size) - skipped);
+	}
 	virtual std::string FullName() const;
 
 	DartFunction* GetOutermostFunction() const;

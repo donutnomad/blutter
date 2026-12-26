@@ -169,6 +169,7 @@ void DartApp::LoadInfo()
 	loadFromObjectPool();
 
 	finalizeFunctionsInfo();
+	recoverDiscardedFunctionRanges(store);
 
 	//auto fieldTable = isolate->field_table(); //contains only sentinel, null, false, 0
 
@@ -301,6 +302,7 @@ void DartApp::loadStubs(dart::ObjectStore* store)
 
 	// Note: some stub might contain multiple of duplicated stubs
 	// these stubs are called "_iso_stub_" in runtime/vm/stub_code.cc
+#ifndef NO_METHOD_EXTRACTOR_STUB
 #define DO(member, name) \
 	ptr = store->member(); \
 	code = ptr; \
@@ -308,20 +310,16 @@ void DartApp::loadStubs(dart::ObjectStore* store)
 	stub = new DartStub(ptr, DartStub::name ## Stub, ep_addr, code.Size(), #name); \
 	ASSERT(!stubs.contains(ep_addr)); \
 	stubs[ep_addr] = stub;
-	OBJECT_STORE_STUB_CODE_LIST(DO);
-#ifndef NO_METHOD_EXTRACTOR_STUB
 	DO(build_nongeneric_method_extractor_code, BuildNonGenericMethodExtractor);
 	DO(build_generic_method_extractor_code, BuildGenericMethodExtractor);
-#endif
 #undef DO
+#endif
 	
-	// Dart 3.13: ObjectStore no longer caches the throw stub; it is a VM stub now.
-	throwStubAddr = dart::StubCode::Throw().EntryPoint();
+	code = dart::StubCode::Throw().ptr();
+	throwStubAddr = code.EntryPoint();
 
 	// load VM stub code
 	// the dart entry point "static void main()" is a LazyCompileVMStub which call "main" stub (a real main)
-	// Dart 3.13: StubCode::HasBeenInitialized() was removed; stubs are initialized by
-	// Dart_CreateIsolateGroup, so the assert is dropped.
 #define DO(name) {\
 		const auto& code = dart::StubCode::name(); \
 		ep_addr = code.EntryPoint() - base(); \
@@ -510,6 +508,40 @@ void DartApp::findFunctionInHeap()
 	}
 }
 
+void DartApp::recoverDiscardedFunctionRanges(dart::ObjectStore* store)
+{
+	auto zone = dart::Thread::Current()->zone();
+	const auto tablesPtr = store->instructions_tables();
+	if (tablesPtr == dart::GrowableObjectArray::null())
+		return;
+
+	const auto& tables = dart::GrowableObjectArray::Handle(zone, tablesPtr);
+	auto& table = dart::InstructionsTable::Handle(zone);
+	for (intptr_t i = 0; i < tables.Length(); i++) {
+		table ^= tables.At(i);
+		const auto firstEntryWithCode = table.FirstEntryWithCode();
+		for (intptr_t index = 0; index < firstEntryWithCode; index++) {
+			const auto start = table.EntryPointAt(index) - base();
+			const auto end = table.EntryPointAt(index + 1) - base();
+			if (end <= start)
+				continue;
+
+			auto it = functions.find(start);
+			if (it == functions.end())
+				continue;
+
+			auto* dartFn = it->second;
+			if (dartFn->size != 0)
+				continue;
+
+			dartFn->ep_addr = start;
+			dartFn->payload_addr = start;
+			dartFn->morphic_addr = start;
+			dartFn->size = static_cast<int64_t>(end - start);
+		}
+	}
+}
+
 void DartApp::finalizeFunctionsInfo()
 {
 	auto& parentFn = dart::Function::Handle();
@@ -587,6 +619,12 @@ void DartApp::finalizeFunctionsInfo()
 			continue;
 		const auto& sig = dart::FunctionType::Handle(sigPtr);
 		if (!sig.IsNull()) {
+			// In AOT snapshots the signature can be a FunctionType with no type info
+			// (e.g. the unknown-code stub function). Skip it instead of crashing.
+			if (sigPtr.GetClassId() != dart::kFunctionTypeCid ||
+				(intptr_t)sig.result_type() == (intptr_t)dart::Object::null()) {
+				continue;
+			}
 			dartFn->Signature().returnType = TypeDb()->FindOrAdd(sig.result_type());
 
 			// function type paramaters

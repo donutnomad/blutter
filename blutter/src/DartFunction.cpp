@@ -70,17 +70,43 @@ DartFunction::DartFunction(DartClass& cls, const dart::FunctionPtr ptr) : DartFn
 	// Code.EntryPoint() in obfuscated app might be pointed at start of snapshot (wrong)
 	const auto ep = func.entry_point() - lib_base;
 	const auto& code = dart::Code::Handle(zone, func.CurrentCode());
-	payload_addr = code.PayloadStart();
-	if (payload_addr > 0)
-		payload_addr -= lib_base;
-	morphic_addr = code.MonomorphicEntryPoint();
-	if (morphic_addr > 0)
-		morphic_addr -= lib_base;
-	size = code.Size();
-	ep_addr = code.EntryPoint() - lib_base;
-	if (ep != ep_addr) {
+
+	if (code.IsUnknownDartCode()) {
+		// Dart 3.13+ may discard the Code object of a function that is only
+		// called directly. CurrentCode() then returns the shared UnknownDartCode
+		// stub, while entry_point() still points to the real instructions.
+		// The real range is restored later from InstructionsTable.
 		ep_addr = ep;
-		//std::cout << std::format("Fn: {}, payload: {:#x}, ep_addr: {:#x}, ep: {:#x}\n", name.c_str(), payload_addr, ep_addr, ep);
+		payload_addr = ep_addr;
+		morphic_addr = ep_addr;
+		size = 0;
+	}
+	else {
+		payload_addr = code.PayloadStart();
+		if (payload_addr > 0)
+			payload_addr -= lib_base;
+		morphic_addr = code.MonomorphicEntryPoint();
+		if (morphic_addr > 0)
+			morphic_addr -= lib_base;
+		size = code.Size();
+		ep_addr = code.EntryPoint() - lib_base;
+		if (ep != ep_addr) {
+			ep_addr = ep;
+		}
+
+		const auto invalidRange =
+			size <= 0 ||
+			ep_addr < payload_addr ||
+			ep_addr - payload_addr >= static_cast<uint64_t>(size);
+		if (invalidRange) {
+			// Do not keep payload and size from a different Code object. If
+			// this comes from a discarded Code object, InstructionsTable will
+			// recover the real range later.
+			ep_addr = ep;
+			payload_addr = ep_addr;
+			morphic_addr = ep_addr;
+			size = 0;
+		}
 	}
 
 	//if (ep_addr != payload_addr) {
@@ -234,7 +260,7 @@ void DartFunction::PrintHead(std::ostream& of) const
 		}
 	}
 
-	if (sig.IsNull()) {
+	if (sig.IsNull() || (intptr_t)sig.result_type() == (intptr_t)dart::Object::null()) {
 		of << "_ " << name << "(/* No info */)";
 	}
 	else {
