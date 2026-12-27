@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <utility>
 
 class DartClass;
 
@@ -9,6 +10,10 @@ public:
 	DartLibrary(const dart::Library& lib);
 	// for creating non-existed library. needed for native classes
 	DartLibrary(intptr_t nullId) : id((uint32_t)nullId), isInternal(true), ptr(nullptr), topClass(NULL) {}
+	// for synthetic libraries containing recovered code without metadata
+	DartLibrary(std::string url, std::string name)
+		: id(0), isInternal(false), ptr(nullptr), name(std::move(name)),
+		  url(std::move(url)), topClass(NULL) {}
 	DartLibrary() = delete;
 	DartLibrary(const DartLibrary&) = delete;
 	DartLibrary(DartLibrary&&) = delete;

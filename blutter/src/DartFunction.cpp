@@ -148,7 +148,7 @@ DartFunction::DartFunction(DartClass& cls, const dart::Code& code)
 		morphic_addr -= lib_base;
 	size = code.Size();
 	ep_addr = code.EntryPoint() - lib_base;
-	name = "__unknown_function__";
+	name = std::format("__dropped_code_{:#x}", ep_addr);
 }
 
 std::string DartFunction::FullName() const
@@ -221,6 +221,12 @@ std::string DartFunction::ToCallStatement(const std::vector<std::shared_ptr<VarI
 
 void DartFunction::PrintHead(std::ostream& of) const
 {
+	if ((intptr_t)ptr == (intptr_t)dart::Function::null()) {
+		of << "  dynamic " << name
+			<< "(/* Dart 3.13 dropped Function metadata; signature unavailable */) {\n";
+		of << std::format("    // ** addr: {:#x}, size: {:#x}\n", ep_addr, size);
+		return;
+	}
 	//of << std::format("    {} /* addr: {:#x}, size: {:#x} */\n", func.ToCString(), ep, code_size);
 	auto zone = dart::Thread::Current()->zone();
 	auto& func = dart::Function::Handle(zone, ptr);

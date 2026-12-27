@@ -64,6 +64,8 @@ private:
 	std::unordered_map<uint64_t, DartFunction*> functions;
 	std::unordered_map<uint64_t, DartStub*> stubs;
 	std::unordered_map<uint64_t, DartField*> staticFields;
+	DartLibrary* droppedCodeLib;
+	DartClass* droppedCodeClass;
 	std::unique_ptr<DartTypeDb> typeDb;
 
 	// the dart Bulit-in type class id

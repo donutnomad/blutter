@@ -16,6 +16,8 @@ public:
 	explicit DartClass(const DartLibrary& lib, const dart::Class& cls);
 	// for creating dummy class (only used for obfuscated app)
 	explicit DartClass(const DartLibrary& lib);
+	// for creating a synthetic class for recovered code without metadata
+	DartClass(const DartLibrary& lib, std::string name);
 	DartClass() = delete;
 	DartClass(const DartClass&) = delete;
 	DartClass(DartClass&&) = delete;

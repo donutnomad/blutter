@@ -9,7 +9,7 @@ PRAGMA_WARNING(pop)
 #include <format>
 #include <iostream> // for debugging purpose
 
-DartApp::DartApp(const char* path) : ppool(NULL), nativeLib(0xdeadead), throwStubAddr(0)
+DartApp::DartApp(const char* path) : ppool(NULL), nativeLib(0xdeadead), droppedCodeLib(nullptr), droppedCodeClass(nullptr), throwStubAddr(0)
 {
 	auto libInfo = ElfHelper::MapLibAppSo(path);
 	lib_base = libInfo.lib;
@@ -377,24 +377,30 @@ void DartApp::addFunction(uintptr_t ep_addr, const dart::Function& func)
 
 class HeapCodeVisitor : public dart::ObjectVisitor {
 public:
-	explicit HeapCodeVisitor(std::vector<dart::CodePtr>& codePtrs) : codePtrs(codePtrs) {}
+	explicit HeapCodeVisitor(std::vector<dart::CodePtr>& codePtrs,
+		std::vector<dart::FunctionPtr>& functionPtrs)
+		: codePtrs(codePtrs), functionPtrs(functionPtrs) {}
 	virtual ~HeapCodeVisitor() {}
 
 	// Invoked for each object.
 	virtual void VisitObject(dart::ObjectPtr obj) {
 		if (obj->IsCode())
 			codePtrs.push_back(dart::Code::RawCast(obj));
+		else if (obj->IsFunction())
+			functionPtrs.push_back(dart::Function::RawCast(obj));
 	}
 
 private:
 	std::vector<dart::CodePtr>& codePtrs;
+	std::vector<dart::FunctionPtr>& functionPtrs;
 };
 
 void DartApp::findFunctionInHeap()
 {
 	std::vector<dart::CodePtr> codePtrs;
+	std::vector<dart::FunctionPtr> functionPtrs;
 	dart::HeapIterationScope heap_iteration_scope(dart::Thread::Current());
-	HeapCodeVisitor visitor(codePtrs);
+	HeapCodeVisitor visitor(codePtrs, functionPtrs);
 	heap_iteration_scope.IterateOldObjects(&visitor);
 
 	auto zone = dart::Thread::Current()->zone();
@@ -487,15 +493,22 @@ void DartApp::findFunctionInHeap()
 			addFunction(ep_offset, dart::Function::Cast(obj));
 		}
 		else if (obj.IsSmi()) {
-			// this case is only seen in obfuscated app
+			// Dart 3.13 may drop the Function owner of Code that is only called
+			// directly, leaving a Smi class id here. Keep the code reachable in
+			// a synthetic library so it is still dumped and named by address.
 			auto ownerClassId = code.OwnerClassId();
 			ASSERT(ownerClassId == dart::kFunctionCid);
 			if (!functions.contains(ep_offset)) {
-				// no function, can only make it into top class of native library
-				if (!nativeLib.topClass) {
-					nativeLib.topClass = new DartClass(nativeLib);
+				if (!droppedCodeClass) {
+					droppedCodeLib = new DartLibrary(
+						"package:blutter/recovered_dropped_code.dart",
+						"recovered_dropped_code");
+					droppedCodeClass = new DartClass(*droppedCodeLib, "DroppedCode");
+					droppedCodeLib->classes.push_back(droppedCodeClass);
+					droppedCodeLib->topClass = droppedCodeClass;
+					libs.push_back(droppedCodeLib);
 				}
-				auto dartFn = nativeLib.topClass->AddFunction(code);
+				auto dartFn = droppedCodeClass->AddFunction(code);
 				functions[dartFn->Address()] = dartFn;
 			}
 		}
@@ -504,6 +517,42 @@ void DartApp::findFunctionInHeap()
 			std::cout << msg;
 			std::cout << "  !!! Unhandle case. Please report with your APK\n";
 			//throw std::runtime_error(msg);
+		}
+	}
+
+	for (dart::FunctionPtr functionPtr : functionPtrs) {
+		const auto& func = dart::Function::Handle(zone, functionPtr);
+		const auto ep = func.entry_point() - base();
+		if (ep == 0 || stubs.contains(ep) || functions.contains(ep))
+			continue;
+
+		const auto owner = func.Owner();
+		if ((intptr_t)owner == (intptr_t)dart::Class::null())
+			continue;
+		const auto ownerCid = owner.untag()->id();
+		if (dart::ClassTable::IsTopLevelCid(ownerCid)) {
+			const auto idx = dart::ClassTable::IndexFromTopLevelCid(ownerCid);
+			if (idx < 0 || static_cast<size_t>(idx) >= topClasses.size())
+				continue;
+			if (topClasses[idx] == nullptr) {
+				const auto& ownerCls = dart::Class::Handle(zone, owner);
+				const auto& library = dart::Library::Handle(zone, ownerCls.library());
+				if (library.IsNull())
+					continue;
+			}
+		}
+		else if (ownerCid < 0 || static_cast<size_t>(ownerCid) >= classes.size() ||
+				 classes[ownerCid] == nullptr) {
+			continue;
+		}
+
+		try {
+			addFunction(ep, func);
+		}
+		catch (const std::exception&) {
+			// A pruned library can retain a Function object without enough
+			// metadata to rebuild its DartLibrary. Skip it instead of
+			// aborting the whole analysis.
 		}
 	}
 }
@@ -538,6 +587,26 @@ void DartApp::recoverDiscardedFunctionRanges(dart::ObjectStore* store)
 			dartFn->payload_addr = start;
 			dartFn->morphic_addr = start;
 			dartFn->size = static_cast<int64_t>(end - start);
+		}
+	}
+
+	// Multiple classes can share the same AOT code (for example identical
+	// static methods). Only one Function is stored in functions by address,
+	// so copy the recovered range to its zero-sized aliases.
+	for (auto* lib : libs) {
+		for (auto* cls : lib->classes) {
+			for (auto* dartFn : cls->functions) {
+				if (dartFn->size != 0)
+					continue;
+				auto it = functions.find(dartFn->Address());
+				if (it == functions.end() || it->second == dartFn || it->second->size == 0)
+					continue;
+				auto* source = it->second;
+				dartFn->ep_addr = source->ep_addr;
+				dartFn->payload_addr = source->payload_addr;
+				dartFn->morphic_addr = source->morphic_addr;
+				dartFn->size = source->size;
+			}
 		}
 	}
 }

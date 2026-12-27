@@ -137,6 +137,13 @@ DartClass::DartClass(const DartLibrary& lib)
 {
 }
 
+DartClass::DartClass(const DartLibrary& lib, std::string name)
+	: lib(lib), unboxed_fields_bitmap(0), id(0), superCls(nullptr), ptr(dart::Class::null()), declarationType(nullptr),
+	name(std::move(name)), type(CLASS), num_type_arguments(0), num_type_parameters(0), mixin(nullptr),
+	type_argument_offset(0), size(0), is_const_constructor(false), is_transformed_mixin(false)
+{
+}
+
 DartClass::~DartClass()
 {
 	for (auto field : fields) {
@@ -208,6 +215,10 @@ std::string DartClass::FullNameWithPackage() const
 
 void DartClass::PrintHead(std::ostream& of)
 {
+	if ((intptr_t)ptr == (intptr_t)dart::Class::null()) {
+		of << std::format("\n// synthetic class for recovered code\nclass {} {{\n", name.c_str());
+		return;
+	}
 	if (superCls == NULL)
 		of << std::format("\n// class id: {}, size: {:#x}\n", id, size);
 	else
